@@ -1,154 +1,156 @@
 #!/usr/bin/env python3
-"""One-time script to add latitude/longitude to locations.csv.
+"""Add latitude/longitude to locations.csv using Census county centroids.
 
-Uses the Open-Meteo geocoding API with state-level filtering to resolve
-ambiguous city names (e.g., "Portland" -> Portland, ME not Portland, OR).
+Computes area-weighted centroids for each HSA/region from its constituent
+counties, using the 2020 Census Bureau county gazetteer for exact internal
+point coordinates and land areas.
 
-For state-level aggregate rows, geocodes the state capital.
-For NC flu regions, geocodes the first listed county seat.
+For state-level aggregate rows (original_location_code == "All"), computes
+the centroid across all counties in that state present in other HSA rows.
+
+Usage:
+    python geocode_locations.py
 """
 
-import time
+import io
+import zipfile
 from pathlib import Path
 
 import pandas as pd
 import requests
 
+GAZETTEER_URL = (
+    "https://www2.census.gov/geo/docs/maps-data/data/gazetteer/"
+    "2020_Gazetteer/2020_Gaz_counties_national.zip"
+)
 
-def geocode(search: str, state: str, count: int = 10) -> tuple[float, float] | None:
-    """Geocode a place name, filtering results to the correct US state.
+# County name corrections: locations.csv name -> gazetteer bare name.
+# Only needed where locations.csv uses a different spelling.
+COUNTY_NAME_FIXES = {
+    ("Prince Georges", "MD"): "Prince George's",
+    ("St. Marys", "MD"): "Saint Mary's",
+}
+
+
+def load_gazetteer() -> pd.DataFrame:
+    """Download and parse the 2020 Census county gazetteer."""
+    print("Downloading Census county gazetteer...")
+    resp = requests.get(GAZETTEER_URL, timeout=60)
+    resp.raise_for_status()
+
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+        fname = zf.namelist()[0]
+        with zf.open(fname) as f:
+            gaz = pd.read_csv(f, sep="\t")
+
+    gaz.columns = gaz.columns.str.strip()
+
+    # Strip suffix ("County", "Parish", etc.) to get bare county name
+    gaz["bare_name"] = gaz["NAME"].str.replace(
+        r" (County|Parish|Borough|Census Area|Municipality|city|Municipio)$",
+        "",
+        regex=True,
+    ).str.strip()
+
+    print(f"  Loaded {len(gaz)} counties")
+    return gaz
+
+
+def compute_centroid(
+    county_names: list[str],
+    state_abb: str,
+    gaz: pd.DataFrame,
+) -> tuple[float, float] | None:
+    """Compute area-weighted centroid for a list of counties in a state.
 
     Args:
-        search: Place name to search for (e.g., "Portland", "Denver").
-        state: Full state name to filter by (e.g., "Maine", "Colorado").
-        count: Number of API results to request for filtering.
+        county_names: Bare county names (e.g., ["Adams", "Denver"]).
+        state_abb: Two-letter state abbreviation.
+        gaz: Census gazetteer DataFrame.
 
     Returns:
         (latitude, longitude) rounded to 2 decimal places, or None.
     """
-    url = "https://geocoding-api.open-meteo.com/v1/search"
-    params = {
-        "name": search,
-        "count": count,
-        "language": "en",
-        "format": "json",
-        "country_code": "US",
-    }
+    # Apply name fixes
+    fixed_names = [
+        COUNTY_NAME_FIXES.get((name, state_abb), name) for name in county_names
+    ]
 
-    try:
-        resp = requests.get(url, params=params, timeout=30)
-        if resp.status_code != 200:
-            return None
-        data = resp.json()
-        if "results" not in data:
-            return None
+    matches = gaz[(gaz["bare_name"].isin(fixed_names)) & (gaz["USPS"] == state_abb)]
 
-        # Filter to correct state
-        for r in data["results"]:
-            if r.get("admin1", "").lower() == state.lower():
-                return (round(r["latitude"], 2), round(r["longitude"], 2))
+    if matches.empty:
+        return None
 
-        # Fallback: return first US result if no state match
-        if data["results"]:
-            r = data["results"][0]
-            return (round(r["latitude"], 2), round(r["longitude"], 2))
-    except Exception as e:
-        print(f"  API error for '{search}': {e}")
-    return None
+    # Area-weighted centroid
+    total_area = matches["ALAND_SQMI"].sum()
+    if total_area == 0:
+        return None
 
+    lat = (matches["INTPTLAT"] * matches["ALAND_SQMI"]).sum() / total_area
+    lon = (matches["INTPTLONG"] * matches["ALAND_SQMI"]).sum() / total_area
 
-# State capitals for geocoding state-level aggregate rows.
-STATE_CAPITALS = {
-    "Colorado": "Denver",
-    "Georgia": "Atlanta",
-    "Indiana": "Indianapolis",
-    "Maine": "Augusta",
-    "Maryland": "Annapolis",
-    "Massachusetts": "Boston",
-    "Minnesota": "Saint Paul",
-    "South Carolina": "Columbia",
-    "Texas": "Austin",
-    "Utah": "Salt Lake City",
-    "Virginia": "Richmond",
-    "North Carolina": "Raleigh",
-    "New York": "New York City",
-    "Oregon": "Salem",
-}
-
-
-def extract_search_name(row: pd.Series) -> str:
-    """Extract a geocodable search name from a locations.csv row.
-
-    Strategy:
-    - State-level rows (original_location_code == "All"): use state capital.
-    - NC flu regions: use first county in hsa_counties.
-    - Normal HSAs: parse city from location_name (text before last comma).
-    """
-    loc = row["location"]
-    name = row["location_name"]
-    state = row["state"]
-    counties = str(row["hsa_counties"])
-
-    # State-level aggregate rows
-    if row["original_location_code"] == "All":
-        return STATE_CAPITALS.get(state, state)
-
-    # NC flu regions have non-city location_names like "Northeastern, NC"
-    if row["location_type"] == "nc_flu_region_id" and counties:
-        # Use first county name as search term
-        first_county = counties.split(",")[0].strip()
-        return first_county
-
-    # Standard HSA: extract city name before state abbreviation
-    # "Denver, CO" -> "Denver"
-    # "Salt Lake City, UT" -> "Salt Lake City"
-    # "Boston Metro, South Shore, Cape & Islands, MA" -> complex, use location id
-    parts = name.rsplit(",", 1)
-    city = parts[0].strip()
-
-    # If city part still contains commas (complex name), use location id cleaned up
-    if "," in city:
-        # Fall back to the location slug: "boston" -> "Boston"
-        return loc.replace("-", " ").title()
-
-    return city
+    return (round(lat, 2), round(lon, 2))
 
 
 def main():
     repo_root = Path(__file__).parent.parent.parent
     locations_file = repo_root / "auxiliary-data" / "locations.csv"
 
-    # Drop any existing lat/lon columns so we start fresh
+    gaz = load_gazetteer()
+
     df = pd.read_csv(locations_file)
     df = df.drop(columns=["latitude", "longitude"], errors="ignore")
     print(f"Loaded {len(df)} locations from {locations_file}")
 
-    lats, lons = [], []
+    # First pass: compute centroids for non-state rows (they have counties listed)
+    lats, lons = {}, {}
+    state_counties: dict[str, list[str]] = {}  # accumulate all counties per state
 
     for _, row in df.iterrows():
         loc = row["location"]
-        state = row["state"]
-        search = extract_search_name(row)
+        st = row["state_abb"]
+        counties_str = str(row["hsa_counties"]).strip()
 
-        result = geocode(search, state)
+        if row["original_location_code"] == "All" or not counties_str or counties_str == "nan":
+            continue  # handle state rows in second pass
+
+        counties = [c.strip() for c in counties_str.split(",") if c.strip()]
+        state_counties.setdefault(st, []).extend(counties)
+
+        result = compute_centroid(counties, st, gaz)
         if result:
-            lat, lon = result
-            print(f"  {loc:25s} -> {lat:7.2f}, {lon:8.2f}  (search: '{search}', state: {state})")
+            lats[loc], lons[loc] = result
+            print(f"  {loc:25s} -> {result[0]:7.2f}, {result[1]:8.2f}  ({len(counties)} counties)")
         else:
-            print(f"  {loc:25s} -> FAILED  (search: '{search}', state: {state})")
-            lat, lon = None, None
+            print(f"  {loc:25s} -> FAILED  ({counties[:3]}...)")
 
-        lats.append(lat)
-        lons.append(lon)
-        time.sleep(0.3)  # Rate limit
+    # Second pass: state-level rows use all counties from that state's HSAs
+    for _, row in df.iterrows():
+        loc = row["location"]
+        st = row["state_abb"]
+        if row["original_location_code"] != "All":
+            continue
 
-    df["latitude"] = lats
-    df["longitude"] = lons
+        counties = list(set(state_counties.get(st, [])))
+        if not counties:
+            print(f"  {loc:25s} -> FAILED  (no counties found for state {st})")
+            continue
 
-    # Check for failures
+        result = compute_centroid(counties, st, gaz)
+        if result:
+            lats[loc], lons[loc] = result
+            print(f"  {loc:25s} -> {result[0]:7.2f}, {result[1]:8.2f}  (state: {len(counties)} counties)")
+        else:
+            print(f"  {loc:25s} -> FAILED  (state {st})")
+
+    # Apply coordinates
+    df["latitude"] = df["location"].map(lats)
+    df["longitude"] = df["location"].map(lons)
+
+    # Report results
     failures = df[df["latitude"].isna()]
     if len(failures) > 0:
-        print(f"\nWARNING: {len(failures)} locations failed to geocode:")
+        print(f"\nWARNING: {len(failures)} locations missing coordinates:")
         for _, row in failures.iterrows():
             print(f"  - {row['location']}: {row['location_name']}")
     else:
