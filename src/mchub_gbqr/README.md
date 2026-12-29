@@ -372,3 +372,27 @@ run_config = RunConfig(
 model = GBQRModel(model_config)
 predictions = model.run(run_config)
 ```
+
+## to submit a PR
+
+on unity
+```
+cd metrocast-sandbox-2025-2026
+git status
+git pull
+git add model-output/*
+git commit -m "adding 2026-05-23 forecast files, updated with nyc data."
+git push
+```
+
+locally
+```
+git pull
+cd ./src/mchub_gbqr/
+Rscript ./plot-forecasts.R ../../model-output/UMass-gbqr_5src/2026-05-23-UMass-gbqr_5src.csv
+open ./plots/2026-05-23-gbqr_5src-forecasts.pdf
+cd ../../
+python ./src/submit-forecast.py
+```
+
+

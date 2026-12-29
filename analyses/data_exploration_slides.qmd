@@ -1,0 +1,459 @@
+---
+title: "Exploring New Data Sources for Flu MetroCast"
+subtitle: "Data Source Evaluation Summary"
+date: "2026-02-06"
+format:
+  revealjs:
+    theme: default
+    slide-number: true
+    footer: "MetroCast Team - Data Exploration"
+    transition: fade
+    width: 1280
+    height: 720
+    embed-resources: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r setup}
+library(hubVis)
+library(hubData)
+library(dplyr)
+library(readr)
+library(plotly)
+
+# Load target data
+target_data <- read_csv("../target-data/latest-data.csv", show_col_types = FALSE) |>
+  mutate(target_end_date = as.Date(target_end_date)) |>
+  filter(target_end_date >= as.Date("2025-10-01"))
+
+# Load model outputs
+load_model <- function(model_name) {
+  dir <- file.path("..", "model-output", paste0("UMass-", model_name))
+  files <- list.files(dir, pattern = "[.]csv$", full.names = TRUE)
+  files <- files[!grepl("feature_importance", files)]
+  lapply(files, function(f) {
+    read_csv(f, show_col_types = FALSE) |>
+      mutate(model_id = paste0("UMass-", model_name))
+  }) |> bind_rows()
+}
+
+model_data <- bind_rows(load_model("gbqr"), load_model("gbqr_weather")) |>
+  mutate(
+    reference_date = as.Date(reference_date),
+    target_end_date = as.Date(target_end_date),
+    output_type_id = as.numeric(output_type_id)
+  )
+```
+
+## Motivation
+
+:::: {.columns}
+
+::: {.column width="60%"}
+**Why explore new data sources?**
+
+Current forecasting relies primarily on ED visit data. Additional sources could:
+
+- Provide **earlier signals** of flu activity
+- Improve accuracy through **complementary info**
+:::
+
+::: {.column width="40%"}
+```{mermaid}
+%%| fig-width: 4
+flowchart TD
+    A[New Data] --> B{Evaluate}
+    B -->|Leading?| C[Add to model]
+    B -->|Same-week?| D[May help]
+    B -->|No signal| E[Skip]
+```
+:::
+
+::::
+
+<br>
+
+**Goal**: Find freely available data that correlates with or *leads* flu ED visits
+
+---
+
+## Wastewater Data (CDC NWSS) {.smaller}
+
+**Source**: CDC National Wastewater Surveillance System - Influenza A
+
+:::: {.columns}
+
+::: {.column width="50%"}
+### Coverage
+| Metric | Value |
+|--------|-------|
+| HSA locations | **49 of 64** (77%) |
+| Matching method | County to HSA |
+:::
+
+::: {.column width="50%"}
+### Correlation with ED
+| Metric | Value |
+|--------|-------|
+| Mean r | **0.76** |
+| Range | 0.29 - 0.96 |
+| Timing | Same-week |
+:::
+
+::::
+
+> **Limitations**: Same-week correlations suggest wastewater is **contemporaneous** rather than a leading indicator, and data are not available for all MetroCast HSAs.
+
+---
+
+## Wastewater vs ED Visits: Boston {.smaller}
+
+```{r}
+#| fig-height: 4.5
+ww <- read_csv("wastewater/wastewater_by_hsa.csv", show_col_types = FALSE) |>
+  filter(location == "boston") |>
+  mutate(week_end_date = as.Date(week_end_date))
+
+ed <- read_csv("../target-data/latest-data.csv", show_col_types = FALSE) |>
+  filter(location == "boston") |>
+  mutate(target_end_date = as.Date(target_end_date)) |>
+  filter(target_end_date >= min(ww$week_end_date),
+         target_end_date <= max(ww$week_end_date))
+
+plot_ly() |>
+  add_lines(data = ed, x = ~target_end_date, y = ~observation,
+            name = "ED visits (%)", line = list(color = "#1f77b4")) |>
+  add_lines(data = ww, x = ~week_end_date, y = ~flu_ww_conc,
+            name = "Wastewater (conc.)", yaxis = "y2",
+            line = list(color = "#ff7f0e")) |>
+  layout(
+    yaxis = list(title = "ED visits (%)"),
+    yaxis2 = list(title = "Wastewater concentration",
+                  overlaying = "y", side = "right"),
+    xaxis = list(title = ""),
+    legend = list(x = 0.01, y = 0.99),
+    margin = list(r = 80)
+  )
+```
+
+The two signals track each other closely (r = 0.90) but wastewater does not lead ED visits.
+
+---
+
+## Google Trends {.smaller}
+
+:::: {.columns}
+
+::: {.column width="60%"}
+**Attempted approach**: Use `pytrends` for flu-related searches
+
+### Outcome: Unsuccessful
+
+- Persistent **400 errors** from Google
+- Google actively blocks unofficial API access
+- Official API is in **alpha** with limited access
+
+**Decision**: Deprioritized for now
+:::
+
+::: {.column width="40%"}
+### Alternative paths
+
+- SerpAPI (paid, ~$50/mo)
+- Manual exports (limited)
+- Google Health Trends (closed)
+
+*May revisit if official API opens*
+:::
+
+::::
+
+---
+
+## Weather Data {.smaller}
+
+**Source**: Open-Meteo API (free, no API key required)
+
+:::: {.columns}
+
+::: {.column width="50%"}
+### Variables
+| Variable | Unit |
+|----------|------|
+| Temperature (avg/max/min) | F |
+| Relative humidity | % |
+| Absolute humidity | g/m3 |
+| Precipitation | mm |
+:::
+
+::: {.column width="50%"}
+### Coverage
+| Metric | Value |
+|--------|-------|
+| Locations | **All 64 HSAs** |
+| History | **10 years** |
+| Update freq | Weekly (automated) |
+:::
+
+::::
+
+> **Biological rationale**: Cold, dry conditions favor flu transmission and virus survival
+
+---
+
+## Weather and ED Visit Correlations {.smaller}
+
+:::: {.columns}
+
+::: {.column width="55%"}
+| Variable | r | Direction |
+|----------|---|-----------|
+| Temperature | 0.59-0.64 | Cold = more flu |
+| Abs. humidity | -0.52 to -0.55 | Dry = more flu |
+| Rel. humidity | -0.45 to -0.50 | Similar pattern |
+:::
+
+::: {.column width="45%"}
+### Timing Matters!
+
+Lagged correlations (1-2 weeks prior) are **stronger** than same-week, supporting weather as a **predictive feature**
+:::
+
+::::
+
+**Model**: `gbqr_weather` with 24 features (6 raw + 6 lag1 + 6 lag2 + 6 roll3)
+
+---
+
+## Model Experiment Overview {.smaller}
+
+**Question**: Does adding weather covariates to the GBQR model improve flu ED visit forecasts?
+
+:::: {.columns}
+
+::: {.column width="50%"}
+### Baseline: `gbqr`
+- Gradient boosted quantile regression
+- **124 features**: incidence trends, Taylor coefficients, rolling means, lagged values, season/location
+- Trained on MetroCast Hub ED data
+:::
+
+::: {.column width="50%"}
+### Treatment: `gbqr_weather`
+- Same GBQR framework
+- **148 features**: all 124 base features **plus 24 weather features** (6 variables x 4 transforms: raw, lag1, lag2, roll3)
+- Weather variables: temp (avg/max/min), humidity (relative/absolute), precipitation
+:::
+
+::::
+
+**Evaluation**: 9 reference dates (Dec 13 - Feb 7), 77 locations, horizons 0-3, scored with hubEvals on natural and log scales.
+
+---
+
+## Feature Importance {.smaller}
+
+LightGBM's built-in feature importance measures how often each feature is used in tree splits. Higher importance means the feature is more useful for distinguishing between outcomes.
+
+:::: {.columns}
+
+::: {.column width="50%"}
+### Weather Contribution
+
+- Weather = 24 of 148 features (**16%** of features)
+- But accounts for **25%** of total importance
+- Top 2 weather features rank **#12-13** overall
+:::
+
+::: {.column width="50%"}
+### Top Weather Features
+
+| Rank | Feature |
+|------|---------|
+| #12 | humidity_abs_gm3_lag2 |
+| #13 | humidity_abs_gm3 |
+| #15+ | precip_total_mm_roll3 |
+| #15+ | temp_max_f |
+:::
+
+::::
+
+The base features (trend derivatives, rolling means, season_week, log_pop) remain the most important individually. Weather features provide complementary signal that the base features cannot capture.
+
+---
+
+## Weather Feature Patterns {.smaller}
+
+Each feature's share of total model importance (148 features sum to 100%). Weather features marked with `<<`.
+
+:::: {.columns}
+
+::: {.column width="50%"}
+### Individual Feature Rankings
+
+```
+ #1  season_week          8.6%
+ #2  horizon              6.2%
+ #3  inc_trans_cs         5.7%
+ #4  delta_xmas           5.1%
+ #5  log_pop              2.8%
+     ... (6 features)
+#12  humidity_abs_lag2     1.8% <<
+#13  humidity_abs          1.7% <<
+     ... (2 features)
+#16  precip_roll3          1.4% <<
+#17  temp_max_f            1.4% <<
+     ... (131 more features)
+```
+:::
+
+::: {.column width="50%"}
+### Weather Subtotals by Category
+
+Each row sums 4 features (raw + lag1 + lag2 + roll3):
+
+| Variable | Total % |
+|----------|---------|
+| Abs. humidity | 5.4% |
+| Rel. humidity | 4.4% |
+| Precipitation | 4.3% |
+| Temperature (all) | 10.4% |
+| **All weather (24)** | **24.6%** |
+:::
+
+::::
+
+> Abs. humidity (especially 2-week lag) provides the strongest weather signal. Humidity features alone account for ~10% of total model importance.
+
+---
+
+## Forecast Accuracy Summary {.smaller}
+
+**hubEvals evaluation** (Dec 13 - Feb 7, 9 reference dates, ~1900 forecast-observation pairs)
+
+:::: {.columns}
+
+::: {.column width="50%"}
+### Natural Scale
+
+| Metric | gbqr | weather | Change |
+|--------|------|---------|--------|
+| **WIS** | 1.27 | **1.17** | -8.3% |
+| **MAE** | 2.63 | **2.53** | -3.6% |
+| **95% Cov** | 92.7% | **95.5%** | +2.8pp |
+| **50% Cov** | 34.3% | **38.7%** | +4.4pp |
+:::
+
+::: {.column width="50%"}
+### Log Scale (offset=1)
+
+| Metric | gbqr | weather | Change |
+|--------|------|---------|--------|
+| **WIS** | 0.191 | **0.179** | -6.4% |
+| **MAE** | 0.393 | **0.381** | -2.9% |
+
+<br>
+
+Weather model wins on **all metrics** across both natural and log scales.
+:::
+
+::::
+
+Both models cover the same 9 dates and 77 locations. The gbqr model is missing 6 locations on 3 early dates, so scores are computed on the intersection.
+
+---
+
+## Weather Model Wins: Eugene, OR {.smaller}
+
+```{r}
+#| fig-height: 4.5
+plot_step_ahead_model_output(
+  model_out_tbl = model_data |> filter(location == "eugene"),
+  target_data = target_data |> filter(location == "eugene"),
+  use_median_as_point = TRUE,
+  interactive = TRUE,
+  fill_by = "model_id",
+  x_col_name = "target_end_date",
+  x_target_col_name = "target_end_date",
+  intervals = c(0.5, 0.95),
+  group = "reference_date",
+  plot_target = TRUE
+)
+```
+
+Weather model: **35% lower WIS** - largest improvement among all locations
+
+---
+
+## Weather Model Loses: Indianapolis, IN {.smaller}
+
+```{r}
+#| fig-height: 4.5
+plot_step_ahead_model_output(
+  model_out_tbl = model_data |> filter(location == "indianapolis"),
+  target_data = target_data |> filter(location == "indianapolis"),
+  use_median_as_point = TRUE,
+  interactive = TRUE,
+  fill_by = "model_id",
+  x_col_name = "target_end_date",
+  x_target_col_name = "target_end_date",
+  intervals = c(0.5, 0.95),
+  group = "reference_date",
+  plot_target = TRUE
+)
+```
+
+Weather model: **16% higher WIS** - largest degradation among all locations
+
+---
+
+## Forecast Comparison: Denver, CO {.smaller}
+
+```{r}
+#| fig-height: 4.5
+plot_step_ahead_model_output(
+  model_out_tbl = model_data |> filter(location == "denver"),
+  target_data = target_data |> filter(location == "denver"),
+  use_median_as_point = TRUE,
+  interactive = TRUE,
+  fill_by = "model_id",
+  x_col_name = "target_end_date",
+  x_target_col_name = "target_end_date",
+  intervals = c(0.5, 0.95),
+  group = "reference_date",
+  plot_target = TRUE
+)
+```
+
+Representative larger metro area - hover over forecasts to compare models
+
+---
+
+## Summary & Next Steps {.smaller}
+
+:::: {.columns}
+
+::: {.column width="50%"}
+### Key Findings
+
+- Weather = 16% of features but **25%** of importance
+- **Absolute humidity** is the most informative
+- Weather model wins on **all metrics** (WIS, MAE, coverage) on both natural and log scales
+- Improvement: **6-8% lower WIS**, better calibration
+:::
+
+::: {.column width="50%"}
+### Next Steps
+
+1. More evaluation dates (expand to full season)
+2. Test **gbqr_ili_weather** variant
+3. Consider **ensemble** of models
+4. Explore vaccination data
+:::
+
+::::
+
+> **Bottom line**: Adding weather covariates consistently improves forecast accuracy and calibration. Recommended for production use.

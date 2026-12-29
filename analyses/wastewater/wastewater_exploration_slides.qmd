@@ -1,0 +1,346 @@
+---
+title: "Wastewater Data for Flu MetroCast"
+subtitle: "Exploring CDC NWSS Influenza A Data for HSA-Level Forecasting"
+author: "MetroCast Modeling Team"
+date: "2026-02-05"
+format:
+  revealjs:
+    theme: default
+    slide-number: true
+    preview-links: auto
+    footer: "Wastewater Data Exploration | Flu MetroCast Hub"
+    transition: fade
+    fig-align: center
+---
+
+## Motivation
+
+**Goal**: Identify data sources that could improve flu forecasting for the MetroCast Hub
+
+:::: {.columns}
+
+::: {.column width="50%"}
+**Current hub models use:**
+
+- NSSP ED surveillance (primary)
+- ILINet outpatient data
+- FluSurv-NET hospitalizations
+- NHSN admissions
+:::
+
+::: {.column width="50%"}
+**Wastewater advantages:**
+
+- Population-level signal
+- Not dependent on healthcare seeking
+- Potential leading indicator
+- Complements clinical surveillance
+:::
+
+::::
+
+::: {.notes}
+Wastewater surveillance gained prominence during COVID and has expanded to flu monitoring.
+:::
+
+---
+
+## Data Sources Explored
+
+| Source | Coverage | Flu Data | Access |
+|--------|----------|----------|--------|
+| **CDC NWSS** | 51 states, 250K+ samples | Influenza A | API + CSV |
+| **WastewaterSCAN** | 40 states, 147 sites | Influenza A & B | Dashboard |
+| **TEPHI TexWEB** | 15 Texas cities | Influenza A & B | Dashboard |
+
+::: {.callout-note}
+We focused on **CDC NWSS** for this analysis due to programmatic API access and standardized data format.
+:::
+
+---
+
+## CDC NWSS Data Overview
+
+```{r}
+#| echo: false
+#| message: false
+library(dplyr)
+library(readr)
+library(knitr)
+
+ww <- read_csv("wastewater_by_hsa.csv", show_col_types = FALSE)
+
+# Summary stats
+n_obs <- nrow(ww)
+n_hsas <- n_distinct(ww$location)
+date_min <- min(ww$week_end_date)
+date_max <- max(ww$week_end_date)
+```
+
+**Dataset**: CDC National Wastewater Surveillance System (NWSS)
+
+- **Target**: Influenza A virus RNA concentration (copies/L)
+- **Update frequency**: Weekly (Fridays)
+- **Sampling**: Wastewater treatment plants across the US
+
+**After processing for MetroCast HSAs:**
+
+- `r format(n_obs, big.mark=",")` weekly observations
+- `r n_hsas` HSA locations covered
+- Date range: `r date_min` to `r date_max`
+
+---
+
+## Mapping Wastewater Sites to HSAs
+
+**Challenge**: Wastewater data is at site/county level; MetroCast uses Health Service Areas (HSAs)
+
+**Approach**:
+
+1. Extract county from each wastewater sampling site
+2. Match counties to MetroCast HSA definitions
+3. Aggregate to weekly HSA-level values using **population-weighted mean**
+
+$$\text{HSA concentration} = \frac{\sum_i (\text{conc}_i \times \text{pop}_i)}{\sum_i \text{pop}_i}$$
+
+where $i$ indexes wastewater sites within the HSA.
+
+---
+
+## Coverage Results
+
+```{r}
+#| echo: false
+#| fig-width: 10
+#| fig-height: 5
+library(ggplot2)
+
+coverage_stats <- ww |>
+  group_by(location, location_name, state_abb) |>
+  summarize(
+    n_weeks = n(),
+    mean_coverage_pct = mean(coverage_pct, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ggplot(coverage_stats, aes(x = reorder(state_abb, -n_weeks), y = n_weeks, fill = mean_coverage_pct)) +
+  geom_col() +
+  scale_fill_gradient(low = "lightblue", high = "darkblue", name = "Mean\nCoverage %") +
+  labs(
+    title = "Wastewater Data Availability by State",
+    x = "State",
+    y = "Total Weekly Observations"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+---
+
+## HSA Coverage Summary
+
+:::: {.columns}
+
+::: {.column width="50%"}
+**Covered (49 HSAs):**
+
+- Oregon: 5/6 HSAs
+- North Carolina: 7/8 HSAs
+- Colorado: 6/7 HSAs
+- Georgia: 7/12 HSAs
+- Texas: 4/7 HSAs
+- South Carolina: 6/7 HSAs
+:::
+
+::: {.column width="50%"}
+**Not Covered (15 HSAs):**
+
+- Minneapolis, St. Paul, Duluth (MN)
+- San Antonio, El Paso (TX)
+- Savannah, Columbus, La Grange, Hall (GA)
+- Lynn, New Bedford, Pittsfield (MA)
+- Frederick, Harford (MD)
+:::
+
+::::
+
+::: {.callout-warning}
+**77% of MetroCast HSAs** have some wastewater data, but coverage depth varies significantly.
+:::
+
+---
+
+## Time Series: Oregon (Best Coverage)
+
+```{r}
+#| echo: false
+#| fig-width: 12
+#| fig-height: 7
+ww |>
+  filter(state_abb == "OR") |>
+  ggplot(aes(x = as.Date(week_end_date), y = flu_ww_conc)) +
+  geom_area(fill = "steelblue", alpha = 0.3) +
+  geom_line(color = "steelblue", linewidth = 0.5) +
+  facet_wrap(~location_name, scales = "free_y", ncol = 3) +
+  scale_y_continuous(labels = scales::comma) +
+  scale_x_date(date_labels = "%b %Y", date_breaks = "6 months") +
+  labs(x = NULL, y = "Flu A (copies/L)", title = "Oregon - Influenza A Wastewater Concentrations") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 7),
+        strip.text = element_text(face = "bold"))
+```
+
+---
+
+## Time Series: Colorado
+
+```{r}
+#| echo: false
+#| fig-width: 12
+#| fig-height: 7
+ww |>
+  filter(state_abb == "CO") |>
+  ggplot(aes(x = as.Date(week_end_date), y = flu_ww_conc)) +
+  geom_area(fill = "steelblue", alpha = 0.3) +
+  geom_line(color = "steelblue", linewidth = 0.5) +
+  facet_wrap(~location_name, scales = "free_y", ncol = 3) +
+  scale_y_continuous(labels = scales::comma) +
+  scale_x_date(date_labels = "%b %Y", date_breaks = "6 months") +
+  labs(x = NULL, y = "Flu A (copies/L)", title = "Colorado - Influenza A Wastewater Concentrations") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 7),
+        strip.text = element_text(face = "bold"))
+```
+
+---
+
+## Time Series: Texas
+
+```{r}
+#| echo: false
+#| fig-width: 12
+#| fig-height: 7
+ww |>
+  filter(state_abb == "TX") |>
+  ggplot(aes(x = as.Date(week_end_date), y = flu_ww_conc)) +
+  geom_area(fill = "steelblue", alpha = 0.3) +
+  geom_line(color = "steelblue", linewidth = 0.5) +
+  facet_wrap(~location_name, scales = "free_y", ncol = 2) +
+  scale_y_continuous(labels = scales::comma) +
+  scale_x_date(date_labels = "%b %Y", date_breaks = "6 months") +
+  labs(x = NULL, y = "Flu A (copies/L)", title = "Texas - Influenza A Wastewater Concentrations",
+       caption = "Note: San Antonio and El Paso have no wastewater data") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 7),
+        strip.text = element_text(face = "bold"))
+```
+
+---
+
+## Key Observations
+
+1. **Seasonal signal is clear**: Winter peaks align with flu season in all locations
+
+2. **Coverage is uneven**:
+   - Oregon, Utah, Texas have excellent site coverage
+   - Minnesota has only Rochester (no Minneapolis/St. Paul)
+   - NYC data is very limited (only 17 observations)
+
+3. **Data history varies**:
+   - Oregon: 4+ years of data
+   - Many locations: ~2 years
+   - Some (Indiana, NYC): < 1 year
+
+4. **Concentration scales differ**: Values range from hundreds to millions of copies/L
+
+---
+
+## Limitations
+
+:::: {.columns}
+
+::: {.column width="50%"}
+**Data gaps:**
+
+- No Influenza B in NWSS (only Flu A)
+- Some major metros missing (Minneapolis, San Antonio)
+- NYC data very sparse
+- Funding uncertainty (expires Sep 2025)
+:::
+
+::: {.column width="50%"}
+**Methodological:**
+
+- County-to-HSA mapping is approximate
+- Population coverage varies by HSA
+- No normalization for flow rates
+- Different lab methods across sites
+:::
+
+::::
+
+---
+
+## Potential Additional Sources
+
+| Source | Locations | Notes |
+|--------|-----------|-------|
+| **TEPHI TexWEB** | Houston, Austin, Dallas, San Antonio, El Paso | Could fill Texas gaps |
+| **WastewaterSCAN** | 147 sites, 40 states | Includes Flu B |
+| **Houston Health Dept** | Houston metro | High-resolution local data |
+| **State programs** | CA, MA, others | Varying access |
+
+::: {.callout-tip}
+Integrating TEPHI data could improve Texas coverage significantly, especially for San Antonio and El Paso.
+:::
+
+---
+
+## Files Created
+
+```
+analyses/wastewater/
+├── wastewater_by_hsa.csv           # Aggregated dataset
+├── wastewater_by_hsa_timeseries.pdf # Multi-page time series plots
+├── wastewater_coverage_summary.png  # Coverage visualization
+├── download_wastewater_data.py      # Data processing script
+├── plot_wastewater_timeseries.R     # Plotting script
+└── cache/                           # Raw data cache
+```
+
+**Data columns**: `location`, `week_end_date`, `flu_ww_conc`, `n_sites`, `pop_covered`, `coverage_pct`
+
+---
+
+## Recommendations
+
+1. **For prototype model**: Focus on locations with best data
+   - Oregon (all 5 HSAs)
+   - Colorado (6 HSAs)
+   - Utah (3 HSAs)
+   - North Carolina (7 HSAs)
+
+2. **Data integration**: Consider adding TEPHI for Texas gaps
+
+3. **Feature engineering options**:
+   - Log-transform concentrations
+   - Week-over-week change (growth rate)
+   - Lag features (wastewater may lead clinical cases)
+   - Rolling averages to smooth noise
+
+4. **Validation**: Compare wastewater trends to ED visit patterns
+
+---
+
+## Next Steps
+
+- [ ] Explore TEPHI TexWEB and WastewaterSCAN for additional coverage
+- [ ] Analyze correlation between wastewater signal and ED visits
+- [ ] Test wastewater as a predictor in GBQR model
+- [ ] Evaluate lead time (does wastewater signal precede clinical cases?)
+
+::: {.callout-note}
+## Questions?
+
+Contact the MetroCast modeling team for access to the dataset and scripts.
+:::
