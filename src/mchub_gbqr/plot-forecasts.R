@@ -235,7 +235,7 @@ plot_state <- function(
     }
   }
   min_date <- min(state_forecasts$target_end_date) - 56
-  max_date <- as.Date(paste0(season_year + 1, "-04-01")) # April 1 of season end year
+  max_date <- as.Date(paste0(season_year + 1, "-05-30")) # May 30 of season end year
 
   state_targets_filtered <- state_targets |>
     filter(target_end_date >= min_date, target_end_date <= max_date)
@@ -451,7 +451,7 @@ if (length(summary_locs) > 0) {
 
   # Date range - extend to April 1 for full historical season context
   min_date <- min(summary_forecasts$target_end_date) - 56
-  max_date <- as.Date(paste0(current_season_year + 1, "-04-01")) # April 1 of season end year
+  max_date <- as.Date(paste0(current_season_year + 1, "-05-30")) # May 30 of season end year
 
   summary_targets_filtered <- summary_targets |>
     filter(target_end_date >= min_date, target_end_date <= max_date)

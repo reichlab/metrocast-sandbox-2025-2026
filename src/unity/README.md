@@ -52,7 +52,7 @@ This creates virtual environments for each model in `src/<model>/.venv/`.
 ### Option 1: Submit All Models
 
 ```bash
-./src/unity/submit-all.sh 2025-12-26
+./src/unity/submit-all.sh 2026-02-04
 ```
 
 This submits 6 separate jobs, one for each model.
@@ -64,14 +64,14 @@ sbatch src/unity/run-model.sbatch <model_name> <today_date> [--short_run]
 
 # Examples:
 sbatch src/unity/run-model.sbatch gbqr 2025-12-26
-sbatch src/unity/run-model.sbatch gbqr_5src 2025-12-26
+sbatch src/unity/run-model.sbatch gbqr_5src 2026-05-13
 sbatch src/unity/run-model.sbatch gbqr 2025-12-26 --short_run
 ```
 
 ### Option 3: Array Job (All Models at Once)
 
 ```bash
-sbatch --export=TODAY_DATE=2025-12-26 src/unity/submit-array.sbatch
+sbatch --export=TODAY_DATE=2026-05-20 src/unity/submit-array.sbatch
 ```
 
 ## Monitoring Jobs
